@@ -122,6 +122,8 @@ Key settings (all optional — sensible defaults ship for local Ollama):
 | `OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama endpoint (when `LLM_BACKEND=ollama`). |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | API base (when `LLM_BACKEND=openai`). |
 | `OPENAI_API_KEY` | _(empty)_ | API key (when `LLM_BACKEND=openai`). Keep it secret. |
+| `API_HOST` | `127.0.0.1` | Host interface the serving API binds to (`rag-serve`). |
+| `API_PORT` | `8000` | Port the serving API listens on. |
 
 > `.env` is git-ignored — never commit real keys.
 
@@ -156,6 +158,49 @@ uv run python -m essential_rag.evaluate
 ```
 
 You'll get aggregate metrics and a per-sample table in the console, and a full run logged to the MLflow UI at **http://localhost:6001**.
+
+---
+
+## Serving API
+
+The same retrieval + generation chain used in batch evaluation is also exposed as an online HTTP service (FastAPI), so you can query it interactively and operate it like a deployed model. The chain is built once at startup and reused across requests.
+
+Start the server:
+
+```bash
+uv run rag-serve
+# http://127.0.0.1:8000 by default — override with API_HOST / API_PORT
+```
+
+| Method & path | Purpose |
+|---------------|---------|
+| `GET /health` | Readiness probe — `200` once the chain is built, `503` otherwise. |
+| `POST /query` | Answer a question: `{"question": "..."}` → `{answer, sources}` (reuses the eval chain). |
+| `GET /info` | Active model/prompt configuration (backend, model, prompt version, retriever `top_k`). |
+| `GET /metrics` | **Prometheus metrics** — request counts and latency, for scraping (see [Monitoring](#monitoring)). |
+
+Example:
+
+```bash
+curl -s http://127.0.0.1:8000/health
+curl -s -X POST http://127.0.0.1:8000/query \
+  -H 'content-type: application/json' \
+  -d '{"question": "What is retrieval-augmented generation?"}'
+curl -s http://127.0.0.1:8000/metrics        # Prometheus text exposition format
+```
+
+### Monitoring
+
+Observability comes from two complementary angles:
+
+- **Online (serving).** `GET /metrics` exposes live `http_requests_total` (labelled by method/path/status) and `http_request_duration_seconds` (a latency histogram) in Prometheus format. Point a Prometheus scraper at it to watch request volume, errors, and latency over time. The `/metrics` endpoint excludes itself from these counters.
+- **Offline (eval quality).** `scripts/report_trends.py` reads MLflow run history and reports each scorer metric across runs, flagging any regression versus the previous run and saving a trend plot to `reports/trends.png`:
+
+  ```bash
+  uv run python scripts/report_trends.py
+  ```
+
+  Run it against the **persistent** tracking server where your evals accumulate (`http://localhost:6001`), not the throwaway store the CI gate uses — a time series only exists where runs pile up.
 
 ---
 
